@@ -21,8 +21,11 @@ java {
     targetCompatibility = JavaVersion.VERSION_1_8
 
     toolchain {
-        sourceCompatibility = JavaLanguageVersion.of(8)
-        targetCompatibility = JavaLanguageVersion.of(8)
+        // AMAN patch: upstream wrote `sourceCompatibility`/`targetCompatibility` here, which
+        // JavaToolchainSpec does not have -- Groovy falls back to the outer `java` extension, so no
+        // toolchain was actually requested. State the compiler explicitly: build with JDK 17,
+        // emit Java 8 bytecode (source/target compatibility above are unchanged).
+        languageVersion = JavaLanguageVersion.of(17)
     }
     withJavadocJar()
     withSourcesJar()

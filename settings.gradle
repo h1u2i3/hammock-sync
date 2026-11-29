@@ -22,4 +22,7 @@ include 'datastore-core'
 include 'datastore-javase'
 include 'datastore-android'
 include 'datastore-android-encryption'
-include 'sample'
+// AMAN patch: the sample app is not needed when this project is consumed as an included
+// build. It pulls the navigation-safeargs plugin and adds configuration time for nothing.
+// Re-enable locally if you want to run the demo app.
+// include 'sample'

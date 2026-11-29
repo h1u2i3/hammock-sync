@@ -1,8 +1,26 @@
 plugins {
+    // AMAN patch: this version must match the consuming Android project's AGP exactly.
+    // In a composite build (`includeBuild`) there is one plugin classpath, so two different AGP
+    // versions cannot coexist. See AMAN-PATCH.md §7.
     id 'com.android.application' version '8.13.2' apply false
     id 'com.android.library' version '8.13.2' apply false
     id "com.github.spotbugs" version '6.4.8' apply false
     id 'androidx.navigation.safeargs' version '2.9.6' apply false
+}
+
+// AMAN patch: when included via `includeBuild`, this build is configured by the *consumer's*
+// Gradle, and our wrapper is ignored. AGP 8.13.2 needs Gradle 8.13+, so check it explicitly and
+// fail with an actionable message instead of a plugin-resolution error.
+def amanGradle = org.gradle.util.GradleVersion.current()
+if (amanGradle < org.gradle.util.GradleVersion.version('8.13')) {
+    throw new GradleException(
+        "hammock-sync (AMAN fork) requires Gradle >= 8.13 because AGP is pinned to 8.13.2, " +
+        "but this build runs on ${amanGradle}. Raise the wrapper in the consuming project " +
+        "(see AMAN-PATCH.md §7).")
+}
+if (amanGradle >= org.gradle.util.GradleVersion.version('9.0')) {
+    logger.warn("hammock-sync (AMAN fork): Gradle ${amanGradle} is untested with AGP 8.13.2; " +
+                "use Gradle 8.13-8.14 if the build fails.")
 }
 
 repositories {

@@ -14,8 +14,10 @@ java {
     targetCompatibility = JavaVersion.VERSION_1_8
 
     toolchain {
-        sourceCompatibility = JavaLanguageVersion.of(8)
-        targetCompatibility = JavaLanguageVersion.of(8)
+        // AMAN patch: same as datastore-core (see the note there). Also required here because
+        // datastore-core's tests depend on this project, so a JDK 8 requirement would still block
+        // `:datastore-core:test`.
+        languageVersion = JavaLanguageVersion.of(17)
     }
     withJavadocJar()
     withSourcesJar()

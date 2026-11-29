@@ -93,7 +93,8 @@ rejection before `PushStrategy` writes the checkpoint.
 
 ## 5. Building and publishing
 
-- Gradle wrapper is 8.14.3, JDK 17, Android Gradle Plugin 8.13.2, `compileSdk 36`.
+- Gradle wrapper is 8.14.3, JDK 17, Android Gradle Plugin 8.13.2, `compileSdk 36`. See §7 for the
+  build-script changes this branch carries so that a JDK 17-only Android project can compile it.
 - `VERSION` in this branch is `1.1.0-aman.1`. It must stay distinct from upstream's `1.1.0` so the
   artifact cannot be confused with the published one.
 - Before publishing to a private repository, change `group` in the root `build.gradle` from
@@ -115,3 +116,38 @@ git merge upstream/main
 The patch touches one call site inside `processOneChangesBatch`. If upstream rewrites that loop,
 re-apply the five-line classification block by hand rather than resolving mechanically. If upstream
 fixes per-document rejection handling itself, drop this branch.
+
+## 7. Build adaptation (why this fork is consumable by a JDK 17 project)
+
+Upstream's build scripts are written for a standalone multi-project build and carry a
+Java-8-era toolchain configuration that does not do what it looks like it does. The AMAN Android
+app has JDK 17 only and pulls this repository in as an included build, so four build-script
+changes, no source change:
+
+| # | File | Change | Why |
+|---|---|---|---|
+| 1 | `datastore-core/build.gradle` | `toolchain { languageVersion = JavaLanguageVersion.of(17) }`; `sourceCompatibility 1.8` kept | Upstream's `toolchain { sourceCompatibility = ... }` is a no-op: `JavaToolchainSpec` has no such property, so Groovy resolves the assignment against the outer `java` extension instead. The intent ("compile with a specific JDK") is now stated explicitly, and bytecode stays Java 8 because source/target compatibility are still 1.8. |
+| 2 | `datastore-javase/build.gradle` | same | `datastore-core`'s tests depend on this project, so `:datastore-core:test` (where `PushStrategyMockTest` lives) configures and builds it too. |
+| 3 | `settings.gradle` | `include 'sample'` commented out | The sample app adds the `androidx.navigation.safeargs` plugin and a full app configuration to every consumer's build. Re-enable it when working on the demo app itself. |
+| 4 | `build.gradle` | Gradle version guard (`>= 8.13`, warn on `>= 9`) + comment pinning AGP `8.13.2` | In a composite build there is a single plugin classpath, so this fork and the app must use the same AGP. Without the guard, a too-old Gradle surfaces as an opaque plugin-resolution error. |
+
+Consequences for the consumer:
+
+- The app must declare `com.android.library` version `8.13.2` as well, and its wrapper must be 8.13
+  or newer (this branch is written against 8.14.3).
+- `languageVersion = 17` means a JDK 17 must be *discoverable* by Gradle (the running JVM counts).
+  If the app later runs Gradle on JDK 21 only, either add
+  `org.gradle.java.installations.paths` pointing at a JDK 17, or bump the number here.
+- Do **not** run `publishToMavenLocal` to consume this: `VERSION` has no `SNAPSHOT`, so
+  `signing.required` is true for that task and the build fails without GPG keys. Use `includeBuild`
+  + `dependencySubstitution` instead (see the AMAN migration plan §3.0.3).
+- `-source 8 -target 8` on javac 17 prints an "obsolete source value" / "bootstrap classpath not
+  set" warning. It is a warning, not an error; switching to `options.release = 8` would silence it
+  but changes how the class files are produced, so it was left as upstream configured it.
+
+**Still unverified at the time of writing**: this machine has no JDK at all, so none of the above
+has been executed. The first consumer-side step must be
+`./gradlew :datastore-android:assembleDebug` (app project) and then
+`./gradlew :datastore-core:test --tests '*PushStrategyMockTest*'` (this repository) to close the
+"never compiled" gap.
+
