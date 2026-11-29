@@ -19,6 +19,7 @@ package org.hammock.sync.internal.replication;
 import org.hammock.sync.event.EventBus;
 import org.hammock.sync.event.Subscribe;
 import org.hammock.sync.event.notifications.ReplicationCompleted;
+import org.hammock.sync.event.notifications.ReplicationDocumentRejected;
 import org.hammock.sync.event.notifications.ReplicationErrored;
 import org.hammock.sync.replication.Replicator;
 import org.hammock.sync.internal.util.Misc;
@@ -140,6 +141,24 @@ public class ReplicatorImpl implements Replicator {
         // Fill in new ReplicationErrored event with pointer to us
         ReplicationErrored reUs = new ReplicationErrored(this, re.errorInfo);
         eventBus.post(reUs);
+    }
+
+    /**
+     * AMAN patch: relay per-document push rejections onto this replicator's public event bus.
+     *
+     * <p>{@code PushStrategy} posts {@code ReplicationDocumentRejected} on its <em>own</em>
+     * {@link EventBus}, and that instance is not reachable through the {@link Replicator}
+     * interface. Without this relay an application could never observe a rejection: the event
+     * would be delivered to this class only (as a non-matching subscriber) and silently dropped,
+     * which would defeat the whole point of quarantining rejected documents.</p>
+     *
+     * <p>Not synchronised and without the running-state assertion on purpose: rejections are
+     * emitted from the replication thread while the state is {@code STARTED}, and a subscriber
+     * may legitimately take a lock of its own (e.g. write to its database).</p>
+     */
+    @Subscribe
+    public void documentRejected(ReplicationDocumentRejected dr) {
+        this.eventBus.post(dr);
     }
 
     /**

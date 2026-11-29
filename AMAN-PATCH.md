@@ -1,10 +1,14 @@
 # AMAN patch: quarantine documents rejected by `validate_doc_update`
 
 This branch is a fork of [hammock-sync](https://github.com/hammock-sync/hammock-sync) pinned to
-upstream tag `1.1.0`. It carries exactly one behavioural change, described below. Everything else
-is upstream code, unmodified.
+upstream tag `1.1.0`. It carries two behavioural changes, both about the same scenario:
 
-Branch: `aman/forbidden-quarantine` (base: `1.1.0`).
+1. a document rejected by `validate_doc_update` no longer stalls the push channel (§1–2);
+2. that rejection is now observable from application code (§3, "where to subscribe").
+
+Everything else is upstream code, unmodified.
+
+Branch: `aman/forbidden-quarantine` (base: `1.1.0`), version `1.1.0-aman.2`.
 
 ---
 
@@ -41,10 +45,11 @@ deletable, account documents admin-only). Any of them can reject a local draft.
 | `CouchClientWrapper.java` | Implements the verbose method: returns per-document responses instead of throwing. Legacy `bulkCreateSerializedDocs` untouched. |
 | `PushStrategy.java` | Calls the verbose method. `forbidden` → log + post `ReplicationDocumentRejected` on the event bus, then continue. Any other error (`unauthorized`, `conflict`, `bad_request`, unknown) → still throws, so real protocol failures are not swallowed. Checkpoint advances normally. |
 | `event/notifications/ReplicationDocumentRejected.java` | New public event (`documentId`, `revision`, `error`, `reason`). Public because the application has to subscribe to it; internal event classes are package-private and unusable from outside. |
+| `ReplicatorImpl.java` | Relays `ReplicationDocumentRejected` from the strategy's event bus onto the replicator's own public bus (`Replicator#getEventBus()`). Without this relay the event is unreachable from application code — see §3. |
 | `PushStrategyMockTest.java` | The mock-based test that verified `bulkCreateSerializedDocs` now verifies the verbose method and stubs it with an empty list. |
 
-Net: 3 production files, 1 new class, ~50 lines. Pull path (`PullStrategy`) and request construction
-(`CouchClient`) are untouched, so downloads behave exactly like upstream `1.1.0`.
+Net: 4 production files, 1 new class, ~70 lines. Pull path (`PullStrategy`) and request
+construction (`CouchClient`) are untouched, so downloads behave exactly like upstream `1.1.0`.
 
 ## 3. What the application must do
 
@@ -71,9 +76,22 @@ own API (`POST /records`), which returns an explicit `403` with a readable reaso
 `retryRejectedDocuments()` in this fork, because the push layer cannot inject a document that sits
 below the checkpoint without rewinding it (which would re-push everything).
 
-Ordering guarantee: `EventBus` is a thin wrapper over Guava's `EventBus`, and `post` is
-synchronous. A subscriber that persists the event before returning has therefore recorded the
-rejection before `PushStrategy` writes the checkpoint.
+Ordering guarantee: `post` is synchronous, and `EventBus` is an in-tree reflective bus (not Guava,
+despite the `@Subscribe`-shaped API). A subscriber that persists the event before returning has
+therefore recorded the rejection before `PushStrategy` writes the checkpoint.
+
+**Two traps in that bus, both verified in source:**
+
+1. **Where to subscribe.** `PushStrategy` owns its own `EventBus` instance and posts the rejection
+   there. That instance is `org.hammock.sync.internal.replication` internals and is not reachable
+   through the `Replicator` interface. The only public surface is `replicator.getEventBus()`, which
+   is `ReplicatorImpl`'s own bus — a *different* instance. Hence the relay in `ReplicatorImpl`
+   (`@Subscribe public void documentRejected(...)` → `this.eventBus.post(dr)`). Subscribing to
+   `DocumentStore.getEventBus()` **does not work** either: it is a third, unrelated instance.
+2. **Subscriber exceptions are swallowed.** `EventBus.post` catches `InvocationTargetException`,
+   logs it and continues. If the subscriber's own write fails (disk full, DB closed), the push still
+   advances the checkpoint and the rejection is lost. The subscriber must therefore be infallible:
+   catch its own errors, and keep a fallback that cannot fail (log to a file, at minimum).
 
 ## 4. Not done in this branch
 
@@ -95,8 +113,10 @@ rejection before `PushStrategy` writes the checkpoint.
 
 - Gradle wrapper is 8.14.3, JDK 17, Android Gradle Plugin 8.13.2, `compileSdk 36`. See §7 for the
   build-script changes this branch carries so that a JDK 17-only Android project can compile it.
-- `VERSION` in this branch is `1.1.0-aman.1`. It must stay distinct from upstream's `1.1.0` so the
-  artifact cannot be confused with the published one.
+- `VERSION` in this branch is `1.1.0-aman.2`. It must stay distinct from upstream's `1.1.0` so the
+  artifact cannot be confused with the published one. Bump the suffix whenever the behavioural
+  contract changes, even without a tag: `-aman.1` = quarantine, `-aman.2` = quarantine + event relay
+  (an app built against `-aman.1` cannot observe rejections at all).
 - Before publishing to a private repository, change `group` in the root `build.gradle` from
   `org.hammock-sync` to your own coordinates. Keeping upstream's group in a private repository
   creates an ambiguous coordinate: the same `org.hammock-sync:datastore-android` would exist both
