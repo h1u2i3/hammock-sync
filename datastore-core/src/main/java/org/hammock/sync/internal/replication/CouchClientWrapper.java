@@ -272,6 +272,26 @@ public class CouchClientWrapper implements CouchDB {
     }
 
     @Override
+    public List<Response> bulkCreateSerializedDocsVerbose(List<String> serializedDocs) {
+        logger.entering("com.cloudant.sync.internal.replication.CouchClientWrapper",
+                "bulkCreateSerializedDocsVerbose", serializedDocs);
+        if (serializedDocs == null || serializedDocs.size() <= 0) {
+            return new ArrayList<Response>();
+        }
+
+        List<Response> responses = couchClient.bulkCreateSerializedDocs(serializedDocs);
+        if (responses == null) {
+            return new ArrayList<Response>();
+        }
+        if (responses.size() > 0) {
+            logger.warning(String.format(
+                    "bulkCreateDocs returned %s per-document error(s): %s",
+                    responses.size(), responses));
+        }
+        return responses;
+    }
+
+    @Override
     public List<Response> putMultiparts(List<MultipartAttachmentWriter> multiparts) {
         logger.entering("com.cloudant.sync.internal.replication.CouchClientWrapper",
                 "putMultiparts", multiparts);

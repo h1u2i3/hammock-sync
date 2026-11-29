@@ -34,6 +34,7 @@ import org.junit.Test;
 import org.junit.experimental.categories.Category;
 import org.mockito.ArgumentMatcher;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -111,12 +112,14 @@ public class PushStrategyMockTest extends ReplicationTestBase {
         when(mockRemoteDb.getCheckpoint(anyString())).thenReturn("0", "1");
         when(mockRemoteDb.exists()).thenReturn(true);
         when(mockRemoteDb.revsDiff(any(Map.class))).thenReturn(new HashMap<String, CouchClient.MissingRevisions>());
+        when(mockRemoteDb.bulkCreateSerializedDocsVerbose(any(List.class)))
+                .thenReturn(Collections.emptyList());
 
         // Exec
         pushStrategy.run();
 
         // Verify
-        verify(mockRemoteDb).bulkCreateSerializedDocs(argThat(new ArgumentMatcher<List>() {
+        verify(mockRemoteDb).bulkCreateSerializedDocsVerbose(argThat(new ArgumentMatcher<List>() {
             @Override
             public boolean matches(List argument) {
                 Assert.assertTrue(argument instanceof List);

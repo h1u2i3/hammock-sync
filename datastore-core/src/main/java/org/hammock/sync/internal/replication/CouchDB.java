@@ -26,6 +26,7 @@ import org.hammock.sync.internal.mazha.Response;
 import org.hammock.sync.replication.PullFilter;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,6 +58,25 @@ interface CouchDB {
                                            boolean pullAttachmentsInline);
     void bulkCreateDocs(List<InternalDocumentRevision> revisions);
     void bulkCreateSerializedDocs(List<String> serializedDocs);
+
+    /**
+     * Same as {@link #bulkCreateSerializedDocs(List)} but returns the raw per-document
+     * responses instead of throwing when the remote database rejected some documents.
+     *
+     * <p>With {@code new_edits:false} CouchDB answers HTTP 201 and puts per-document errors
+     * (typically {@code forbidden} from {@code validate_doc_update}) in the response array
+     * while the accepted documents are stored. Callers that want to distinguish "this one
+     * document was rejected" from "the whole request failed" must use this method.</p>
+     *
+     * <p>An empty list means every document was accepted. Implementations without
+     * per-document error reporting keep the strict behaviour of
+     * {@link #bulkCreateSerializedDocs(List)}.</p>
+     */
+    default List<Response> bulkCreateSerializedDocsVerbose(List<String> serializedDocs) {
+        bulkCreateSerializedDocs(serializedDocs);
+        return Collections.emptyList();
+    }
+
     List<Response> putMultiparts(List<MultipartAttachmentWriter> multiparts);
     Map<String, CouchClient.MissingRevisions> revsDiff(Map<String, Set<String>> revisions);
 

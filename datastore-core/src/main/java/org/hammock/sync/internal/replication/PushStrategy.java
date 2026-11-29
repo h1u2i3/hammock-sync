@@ -23,6 +23,7 @@ import org.hammock.sync.documentstore.Database;
 import org.hammock.sync.documentstore.DocumentRevision;
 import org.hammock.sync.documentstore.DocumentStoreException;
 import org.hammock.sync.event.EventBus;
+import org.hammock.sync.event.notifications.ReplicationDocumentRejected;
 import org.hammock.sync.internal.documentstore.ChangesImpl;
 import org.hammock.sync.internal.documentstore.DatabaseImpl;
 import org.hammock.sync.internal.documentstore.DocumentRevisionTree;
@@ -30,6 +31,7 @@ import org.hammock.sync.internal.documentstore.InternalDocumentRevision;
 import org.hammock.sync.internal.documentstore.MultipartAttachmentWriter;
 import org.hammock.sync.internal.documentstore.RevisionHistoryHelper;
 import org.hammock.sync.internal.mazha.CouchClient;
+import org.hammock.sync.internal.mazha.Response;
 import org.hammock.sync.internal.util.CollectionUtils;
 import org.hammock.sync.internal.util.JSONUtils;
 import org.hammock.sync.internal.util.Misc;
@@ -75,6 +77,13 @@ public class PushStrategy implements ReplicationStrategy {
     private State state;
 
     private static final String LOG_TAG = "PushStrategy";
+
+    /**
+     * CouchDB {@code validate_doc_update} rejection. With {@code new_edits:false} the request
+     * still answers HTTP 201 and reports the rejection inside the response body, so it has to be
+     * treated as a per-document outcome rather than a transport failure.
+     */
+    private static final String ERROR_FORBIDDEN = "forbidden";
 
     private static final Logger logger = Logger.getLogger(PushStrategy.class.getCanonicalName());
 
@@ -350,8 +359,40 @@ public class PushStrategy implements ReplicationStrategy {
 
             if (!this.state.cancel) {
                 this.targetDb.putMultiparts(multiparts);
-                this.targetDb.bulkCreateSerializedDocs(serialisedMissingRevs);
-                changesProcessed += docMissingRevs.size();
+                List<Response> rejected = this.targetDb
+                        .bulkCreateSerializedDocsVerbose(serialisedMissingRevs);
+                if (rejected == null) {
+                    rejected = new ArrayList<Response>();
+                }
+                int rejectedCount = 0;
+                for (Response response : rejected) {
+                    String error = response.getError();
+                    if (error == null) {
+                        // Accepted document echoed back; nothing to report.
+                        continue;
+                    }
+                    if (ERROR_FORBIDDEN.equals(error)) {
+                        // Document rejected by the remote validate_doc_update function.
+                        // Report it and let the push continue: one bad document must not stop
+                        // every other document from reaching the server.
+                        rejectedCount++;
+                        logger.warning(String.format(
+                                "Document %s at %s rejected by the remote database: %s",
+                                response.getId(), response.getRev(), response.getReason()));
+                        this.eventBus.post(new ReplicationDocumentRejected(
+                                response.getId(),
+                                response.getRev(),
+                                error,
+                                response.getReason()));
+                    } else {
+                        // unauthorized / conflict / bad_request / anything unexpected: stop
+                        // rather than silently drop the document.
+                        throw new RuntimeException(String.format(
+                                "bulkCreateDocs failed for document %s: %s / %s",
+                                response.getId(), error, response.getReason()));
+                    }
+                }
+                changesProcessed += docMissingRevs.size() - rejectedCount;
             }
         }
 
