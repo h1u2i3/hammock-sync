@@ -46,7 +46,7 @@ deletable, account documents admin-only). Any of them can reject a local draft.
 | `PushStrategy.java` | Calls the verbose method. `forbidden` → log + post `ReplicationDocumentRejected` on the event bus, then continue. Any other error (`unauthorized`, `conflict`, `bad_request`, unknown) → still throws, so real protocol failures are not swallowed. Checkpoint advances normally. |
 | `event/notifications/ReplicationDocumentRejected.java` | New public event (`documentId`, `revision`, `error`, `reason`). Public because the application has to subscribe to it; internal event classes are package-private and unusable from outside. |
 | `ReplicatorImpl.java` | Relays `ReplicationDocumentRejected` from the strategy's event bus onto the replicator's own public bus (`Replicator#getEventBus()`). Without this relay the event is unreachable from application code — see §3. |
-| `PushStrategyMockTest.java` | The mock-based test that verified `bulkCreateSerializedDocs` now verifies the verbose method and stubs it with an empty list. |
+| `PushStrategyMockTest.java` | Stubs the verbose method in the existing tests, and adds two tests for this branch's behaviour: quarantine-and-continue for `forbidden`, still-abort for `unauthorized` (§8). |
 
 Net: 4 production files, 1 new class, ~70 lines. Pull path (`PullStrategy`) and request
 construction (`CouchClient`) are untouched, so downloads behave exactly like upstream `1.1.0`.
@@ -164,10 +164,44 @@ Consequences for the consumer:
 - `-source 8 -target 8` on javac 17 prints an "obsolete source value" / "bootstrap classpath not
   set" warning. It is a warning, not an error; switching to `options.release = 8` would silence it
   but changes how the class files are produced, so it was left as upstream configured it.
+- **Set `ANDROID_HOME` in the environment.** As an included build this repository does *not* read
+  the consuming app's `local.properties`, so without `ANDROID_HOME` the app build fails with
+  "SDK location not found … vendor/hammock-sync/local.properties". The app's own
+  `local.properties` + `ANDROID_HOME` together is the combination that works for both builds.
 
-**Still unverified at the time of writing**: this machine has no JDK at all, so none of the above
-has been executed. The first consumer-side step must be
-`./gradlew :datastore-android:assembleDebug` (app project) and then
-`./gradlew :datastore-core:test --tests '*PushStrategyMockTest*'` (this repository) to close the
-"never compiled" gap.
+## 8. Verification status
+
+Verified on 2026-11-29 (Windows 11, Temurin JDK 17.0.21, Gradle 8.14.3, AGP 8.13.2,
+Android SDK Platform 36 / Build-Tools 35 + 37, CouchDB 3.5.3):
+
+| Check | Command | Result |
+|---|---|---|
+| Kotlin consumer compiles against this fork | `:core:sync:compileDebugKotlin` in the app | pass |
+| App debug APK links the fork | `:app:assembleDebug` | pass (58 MB APK) |
+| Upstream push tests | `:datastore-core:integrationTest --tests '*PushStrategyMockTest*'` | 4/4 pass |
+| **New quarantine tests** | same | 2/2 pass |
+
+The two added tests in `PushStrategyMockTest` are the first ones that exercise this branch's actual
+behaviour:
+
+- `push_forbiddenDocument_isQuarantinedAndCheckpointAdvances` — a `forbidden` response produces
+  `ReplicationDocumentRejected` with the rejected id/rev, the run completes without an error event,
+  and `putCheckpoint` is written with the batch's last sequence (i.e. the rejected revision is not
+  retried forever).
+- `push_nonForbiddenDocumentError_stillAbortsWithoutCheckpoint` — `unauthorized` still aborts, no
+  checkpoint is written and no rejection event is posted.
+
+Note on running them: the class carries `@Category(RequireRunningCouchDB.class)`, so the default
+`test` task excludes it ("No tests found for given includes"). Use `integrationTest` with a live
+CouchDB, passing the endpoint through the environment because the test JVM only sees system
+properties that the Gradle JVM itself inherited:
+
+```bash
+export JAVA_TOOL_OPTIONS="-Dtest.couch.uri=http://admin:<password>@127.0.0.1:5984"
+./gradlew -p vendor/hammock-sync :datastore-core:integrationTest --tests '*PushStrategyMockTest*'
+```
+
+`-Dtest.couch.uri=...` on the `gradlew` command line alone is *not* enough: it lands on the client
+JVM, and `datastore-core/build.gradle` forwards only the Gradle JVM's `test.*` properties to the
+test worker.
 
