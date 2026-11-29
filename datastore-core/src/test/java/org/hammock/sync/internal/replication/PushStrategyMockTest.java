@@ -20,13 +20,16 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.argThat;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hammock.common.RequireRunningCouchDB;
+import org.hammock.sync.event.notifications.ReplicationDocumentRejected;
 import org.hammock.sync.internal.mazha.CouchClient;
+import org.hammock.sync.internal.mazha.Response;
 import org.hammock.sync.event.Subscribe;
 
 import org.junit.Assert;
@@ -161,6 +164,109 @@ public class PushStrategyMockTest extends ReplicationTestBase {
         Assert.assertEquals(0, pushStrategy.getBatchCounter());
     }
     
+    /**
+     * AMAN patch: a document rejected by the remote {@code validate_doc_update} must be reported
+     * as an event <em>and</em> must not stop the batch. The checkpoint has to advance past it,
+     * otherwise the next run retries the same revision forever (the upstream behaviour this
+     * branch replaces).
+     */
+    @Test
+    public void push_forbiddenDocument_isQuarantinedAndCheckpointAdvances() throws Exception {
+        // Prepare
+        StrategyListener mockListener = mock(StrategyListener.class);
+        CouchDB mockRemoteDb = mock(CouchDB.class);
+        PushStrategy pushStrategy = super.getPushStrategy();
+        pushStrategy.targetDb = mockRemoteDb;
+        pushStrategy.eventBus.register(mockListener);
+
+        Bar bar = BarUtils.createBar(datastore, "Tom", 31);
+        long lastSequence = datastore.getLastSequence();
+
+        when(mockRemoteDb.exists()).thenReturn(true);
+        // First round starts at 0; after the (partially) rejected batch the checkpoint is
+        // written as lastSequence, so the second round sees no changes and the run finishes.
+        when(mockRemoteDb.getCheckpoint(anyString())).thenReturn("0", String.valueOf(lastSequence));
+
+        Map<String, CouchClient.MissingRevisions> missing =
+                new HashMap<String, CouchClient.MissingRevisions>();
+        CouchClient.MissingRevisions missingRevisions = new CouchClient.MissingRevisions();
+        missingRevisions.missing = Collections.singleton(bar.getRevision());
+        missing.put(bar.getId(), missingRevisions);
+        when(mockRemoteDb.revsDiff(any(Map.class))).thenReturn(missing);
+
+        Response rejected = mock(Response.class);
+        when(rejected.getError()).thenReturn("forbidden");
+        when(rejected.getReason()).thenReturn("this document type cannot be deleted");
+        when(rejected.getId()).thenReturn(bar.getId());
+        when(rejected.getRev()).thenReturn(bar.getRevision());
+        when(mockRemoteDb.bulkCreateSerializedDocsVerbose(any(List.class)))
+                .thenReturn(Collections.singletonList(rejected));
+
+        // Exec
+        pushStrategy.run();
+
+        // Verify: one event with the id/rev of the rejected document, no error, run completed.
+        verify(mockListener).rejected(argThat(new ArgumentMatcher<ReplicationDocumentRejected>() {
+            @Override
+            public boolean matches(ReplicationDocumentRejected event) {
+                return bar.getId().equals(event.documentId)
+                        && bar.getRevision().equals(event.revision)
+                        && "forbidden".equals(event.error);
+            }
+        }));
+        verify(mockListener, never()).error(any(ReplicationStrategyErrored.class));
+        verify(mockListener).complete(any(ReplicationStrategyCompleted.class));
+
+        // The checkpoint must move past the rejected revision, or it will be retried forever.
+        verify(mockRemoteDb).putCheckpoint(anyString(), eq(String.valueOf(lastSequence)));
+
+        // A rejected document is not a pushed document.
+        Assert.assertEquals(0, pushStrategy.getDocumentCounter());
+    }
+
+    /**
+     * AMAN patch: only {@code forbidden} is quarantined. Every other per-document error stays
+     * fail-fast — it usually means auth/transport trouble, and silently skipping would hide it.
+     */
+    @Test
+    public void push_nonForbiddenDocumentError_stillAbortsWithoutCheckpoint() throws Exception {
+        // Prepare
+        StrategyListener mockListener = mock(StrategyListener.class);
+        CouchDB mockRemoteDb = mock(CouchDB.class);
+        PushStrategy pushStrategy = super.getPushStrategy();
+        pushStrategy.targetDb = mockRemoteDb;
+        pushStrategy.eventBus.register(mockListener);
+
+        Bar bar = BarUtils.createBar(datastore, "Tom", 31);
+
+        when(mockRemoteDb.exists()).thenReturn(true);
+        when(mockRemoteDb.getCheckpoint(anyString())).thenReturn("0");
+
+        Map<String, CouchClient.MissingRevisions> missing =
+                new HashMap<String, CouchClient.MissingRevisions>();
+        CouchClient.MissingRevisions missingRevisions = new CouchClient.MissingRevisions();
+        missingRevisions.missing = Collections.singleton(bar.getRevision());
+        missing.put(bar.getId(), missingRevisions);
+        when(mockRemoteDb.revsDiff(any(Map.class))).thenReturn(missing);
+
+        Response unauthorized = mock(Response.class);
+        when(unauthorized.getError()).thenReturn("unauthorized");
+        when(unauthorized.getReason()).thenReturn("You are not authorized to access this db.");
+        when(unauthorized.getId()).thenReturn(bar.getId());
+        when(unauthorized.getRev()).thenReturn(bar.getRevision());
+        when(mockRemoteDb.bulkCreateSerializedDocsVerbose(any(List.class)))
+                .thenReturn(Collections.singletonList(unauthorized));
+
+        // Exec
+        pushStrategy.run();
+
+        // Verify
+        verify(mockRemoteDb, never()).putCheckpoint(anyString(), anyString());
+        verify(mockListener).error(any(ReplicationStrategyErrored.class));
+        verify(mockListener, never()).complete(any(ReplicationStrategyCompleted.class));
+        verify(mockListener, never()).rejected(any(ReplicationDocumentRejected.class));
+    }
+
     public class StrategyListener {
 
         @Subscribe
@@ -169,6 +275,10 @@ public class PushStrategyMockTest extends ReplicationTestBase {
 
         @Subscribe
         public void error(ReplicationStrategyErrored re) {
+        }
+
+        @Subscribe
+        public void rejected(ReplicationDocumentRejected rdr) {
         }
     }
 
