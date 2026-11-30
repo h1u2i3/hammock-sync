@@ -794,8 +794,7 @@ public class CouchClient {
         URI uri = this.uriHelper.bulkDocsUri();
         HttpConnection connection = Http.POST(uri, "application/json");
         connection.setRequestBody(payload);
-        return executeToJsonObjectWithRetry(connection, new
-                CouchClientTypeReference<List<Response>>());
+        return executeToJsonObjectWithRetry(connection, new TypeReference<List<Response>>() {});
     }
 
     /**
